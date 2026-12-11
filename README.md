@@ -331,6 +331,7 @@ Install copies the file into the config folder, so you can delete the copy you t
 ## Limitations
 
 - macOS only. App delivery relies on the app's `codex://threads/wake` link and may need an update after a ChatGPT release. Use explicit background execution if desktop delivery is unavailable.
+- Tested with ChatGPT for macOS 26.1209 (Codex 0.177). When the app updates, the server moves its background reader to the new Codex within a minute; the runner moves at its next idle stop.
 - The bridge waits up to 30 seconds for the app to pick up a queued message. Without live control, a turn the app runs is detected from stored history (a turn with no completion time), so a crashed turn can look like it is still running.
 - Explicit background turns still prevent desktop input until the runner releases them. Existing background turns are not moved or interrupted by an app handoff for another chat.
 - Renaming or archiving a chat that the app currently has loaded is refused; do it in the app.

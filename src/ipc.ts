@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import net from 'node:net';
 import { log } from './log.js';
 import { ipcSocketPath } from './paths.js';
@@ -7,10 +7,13 @@ import { isRecord } from './util.js';
 
 const MAX_FRAME_BYTES = 256 * 1024 * 1024;
 const INITIALIZING_CLIENT_ID = 'initializing-client';
+/** How long a probe result stands before isAvailable() checks the socket again in the background. */
+const PROBE_INTERVAL_MS = 60_000;
 
 /**
  * Message versions understood by the ChatGPT desktop app's IPC router.
- * Verified against ChatGPT for macOS 26.1027. The app ignores requests whose
+ * Verified against ChatGPT for macOS 26.1027. ChatGPT 26.1120 and later no longer
+ * run this router; see DesktopIpcClient.probe(). The app ignores requests whose
  * version does not match, so unsupported app versions show up as timeouts.
  */
 export const IPC_METHOD_VERSIONS: Readonly<Record<string, number>> = {
@@ -118,6 +121,12 @@ export class DesktopIpcClient {
   private clientId = INITIALIZING_CLIENT_ID;
   private readonly pending = new Map<string, PendingResponse>();
   private readonly listeners = new Set<(message: IpcMessage) => void>();
+  /**
+   * ChatGPT 26.1120 and later no longer run the IPC router but can leave its socket file
+   * behind. A socket file that refused a connection counts as missing until it is replaced.
+   */
+  private refusedSocket: string | null = null;
+  private lastProbe = 0;
 
   constructor(private readonly options: { socketPath?: string; clientType?: string } = {}) {}
 
@@ -126,7 +135,42 @@ export class DesktopIpcClient {
   }
 
   isAvailable(): boolean {
-    return existsSync(this.socketPath);
+    if (Date.now() - this.lastProbe > PROBE_INTERVAL_MS) void this.probe();
+    const identity = this.socketIdentity();
+    return identity !== null && identity !== this.refusedSocket;
+  }
+
+  /** Opens and closes a connection to learn whether an IPC router listens on the socket. */
+  probe(timeoutMs = 1_000): Promise<boolean> {
+    this.lastProbe = Date.now();
+    const identity = this.socketIdentity();
+    if (identity === null) return Promise.resolve(false);
+    if (this.socket && !this.socket.destroyed) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const socket = net.connect(this.socketPath);
+      const finish = (listening: boolean) => {
+        clearTimeout(timer);
+        socket.destroy();
+        if (listening) {
+          if (this.refusedSocket === identity) this.refusedSocket = null;
+        } else {
+          this.refusedSocket = identity;
+        }
+        resolve(listening);
+      };
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      socket.once('connect', () => finish(true));
+      socket.once('error', () => finish(false));
+    });
+  }
+
+  private socketIdentity(): string | null {
+    try {
+      const stat = statSync(this.socketPath);
+      return `${stat.dev}:${stat.ino}:${stat.mtimeMs}`;
+    } catch {
+      return null;
+    }
   }
 
   /** Connects and completes the router handshake without sending a request. */
@@ -171,8 +215,10 @@ export class DesktopIpcClient {
       }
       const socket = net.connect(this.socketPath);
       const decoder = new FrameDecoder();
-      const failConnect = (error: Error) => {
+      const identity = this.socketIdentity();
+      const failConnect = (error: NodeJS.ErrnoException) => {
         socket.destroy();
+        if (error.code === 'ECONNREFUSED' || error.code === 'ENOENT') this.refusedSocket = identity;
         reject(new IpcRequestError('connect-failed', `Could not connect to the ChatGPT desktop app: ${error.message}`));
       };
       socket.once('error', failConnect);

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { statSync } from 'node:fs';
 import readline from 'node:readline';
 import WebSocket from 'ws';
 import { log } from './log.js';
@@ -16,6 +17,18 @@ export class AppServerError extends Error {
 }
 /** Error code used when the app-server does not answer in time; the request may still have been applied. */
 export const APP_SERVER_TIMEOUT = -32001;
+/** How often a running child is compared with the Codex binary on disk. */
+const BINARY_CHECK_MS = 30_000;
+/** Identifies the file behind a path; it changes when an update replaces the binary. */
+function binaryIdentity(path) {
+    try {
+        const stat = statSync(path);
+        return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+    }
+    catch {
+        return null;
+    }
+}
 /** Streaming deltas the bridge never uses; opting out keeps stdout traffic small. */
 const OPTED_OUT_NOTIFICATIONS = [
     'item/agentMessage/delta',
@@ -54,6 +67,9 @@ export class AppServerClient extends EventEmitter {
     nextId = 1;
     pending = new Map();
     stderrTail = [];
+    /** Identity of the binary the running child was started from. */
+    spawnedFrom = null;
+    lastBinaryCheck = 0;
     serverInfo = { userAgent: null, platformOs: null };
     constructor(options) {
         super();
@@ -63,8 +79,12 @@ export class AppServerClient extends EventEmitter {
         return this.options.binary;
     }
     async ensureStarted() {
-        if (this.ready && this.connection)
-            return;
+        if (this.ready && this.connection) {
+            if (!this.binaryChanged())
+                return;
+            log.info('Codex was updated; restarting the background engine', { binary: this.options.binary });
+            this.stop();
+        }
         if (!this.starting) {
             this.starting = this.connectAndInitialize().finally(() => {
                 this.starting = null;
@@ -100,6 +120,23 @@ export class AppServerClient extends EventEmitter {
     isRunning() {
         return this.connection !== null;
     }
+    /**
+     * True when the child runs an older Codex than the binary now on disk and can be
+     * replaced without cutting a request short. Checked at most every BINARY_CHECK_MS.
+     */
+    binaryChanged() {
+        if (!this.options.restartOnBinaryChange || this.options.socketPath || this.spawnedFrom === null)
+            return false;
+        if (this.pending.size > 0)
+            return false;
+        const now = Date.now();
+        if (now - this.lastBinaryCheck < (this.options.binaryCheckIntervalMs ?? BINARY_CHECK_MS))
+            return false;
+        this.lastBinaryCheck = now;
+        const current = binaryIdentity(this.options.binary);
+        // Mid-update the file can be missing for a moment; keep the running process until it is back.
+        return current !== null && current !== this.spawnedFrom;
+    }
     async connectAndInitialize() {
         const connection = this.options.socketPath ? await this.connectToDaemon(this.options.socketPath) : this.spawnChild();
         this.connection = connection;
@@ -130,6 +167,8 @@ export class AppServerClient extends EventEmitter {
     }
     spawnChild() {
         log.debug('starting codex app-server', { binary: this.options.binary });
+        this.spawnedFrom = binaryIdentity(this.options.binary);
+        this.lastBinaryCheck = Date.now();
         const child = spawn(this.options.binary, ['app-server'], {
             stdio: ['pipe', 'pipe', 'pipe'],
             env: childEnvironment(),

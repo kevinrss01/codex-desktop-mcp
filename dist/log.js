@@ -13,7 +13,7 @@ function write(level, message, fields) {
         return;
     const suffix = fields && Object.keys(fields).length > 0 ? ` ${JSON.stringify(fields)}` : '';
     // stdout is reserved for MCP traffic in stdio mode, so all logs go to stderr.
-    process.stderr.write(`[codex-desktop-mcp] ${level}: ${message}${suffix}\n`);
+    process.stderr.write(`${new Date().toISOString()} [codex-desktop-mcp] ${level}: ${message}${suffix}\n`);
 }
 export const log = {
     error: (message, fields) => write('error', message, fields),

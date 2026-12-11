@@ -24,8 +24,14 @@ export function createRuntime(options = {}) {
     });
     // The daemon already has every chat's live state, so it also answers reads; a separate
     // reader process would only see stored history and miss turns started from a Codex app.
-    const reader = options.daemon ? runner : new AppServerClient({ binary: binary.path, clientVersion: version });
+    // The reader never runs turns, so it can move to a new Codex as soon as the app updates;
+    // the runner already restarts whenever it goes idle.
+    const reader = options.daemon
+        ? runner
+        : new AppServerClient({ binary: binary.path, clientVersion: version, restartOnBinaryChange: true });
     const ipc = new DesktopIpcClient();
+    // Tell a live IPC router from a socket file an older app left behind.
+    void ipc.probe();
     const bridge = new DesktopBridge(reader, runner, new DesktopApp(ipc), {
         workspaceRoot: options.workspaceRoot ?? defaultWorkspaceRoot(),
         sandbox: options.sandbox,
