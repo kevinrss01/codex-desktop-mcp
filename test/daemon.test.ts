@@ -200,6 +200,22 @@ describe('daemon mode', () => {
     await expect(bridge.getChatStatus('chat-1')).resolves.toMatchObject({ running: false, lastAgentMessage: 'Started', queuedMessages: 1 });
   });
 
+  it('keeps waiting when the daemon briefly lists a turn it just started as interrupted', async () => {
+    const { bridge, daemon } = makeDaemonBridge({ daemonQueueNudgeMs: 60_000 });
+    daemon.lagging = true;
+    await bridge.sendMessage({ chatId: 'chat-1', message: 'Start' });
+    // Codex 0.177 right after turn/start: chat idle, new turn "interrupted", no completion time.
+    const glitch = { id: 'turn-1', status: 'interrupted', completedAt: null as unknown as number, items: [] };
+    daemon.finished.push(glitch);
+    await expect(bridge.getChatStatus('chat-1')).resolves.toMatchObject({ running: true, activeTurnId: 'turn-1', lastTurn: { id: 'turn-1', status: 'inProgress' } });
+
+    const waited = bridge.waitForChat('chat-1', 5_000);
+    setTimeout(() => {
+      daemon.finished.splice(daemon.finished.indexOf(glitch), 1, { id: 'turn-1', status: 'completed', completedAt: 2, items: [{ type: 'agentMessage', text: 'Done' }] });
+    }, 100);
+    await expect(waited).resolves.toMatchObject({ running: false, timedOut: false, lastAgentMessage: 'Done', lastTurn: { id: 'turn-1', status: 'completed' } });
+  });
+
   it('gives an overview of agents, most urgent first', async () => {
     const { bridge, daemon } = makeDaemonBridge();
     vi.spyOn(bridge, 'listChats').mockResolvedValue({

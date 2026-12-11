@@ -1349,14 +1349,20 @@ export class DesktopBridge {
     // The daemon is the source of truth, but it can report a turn this server just started
     // a moment late. Count that turn as running until the daemon shows it finished, and
     // settle the record here, since the completion notice can be missed after a reconnect.
+    // Codex 0.177 can also list a turn it has just started as "interrupted" with no
+    // completion time while the chat still reads idle, so only a completion time ends it.
     const tracked = this.turns.get(chatId);
     let startedHere = false;
     if (tracked?.status === 'inProgress') {
       const seen = tracked.turnId ? history.find((turn) => turn.id === tracked.turnId) : undefined;
       const age = Date.now() - Date.parse(tracked.startedAt);
-      if (seen && seen.status !== 'inProgress' && !daemonRunning) this.completeTrackedTurn(tracked, seen.status, null);
+      const ended = seen !== undefined && seen.status !== 'inProgress' && (seen.completedAt !== null || age > DAEMON_START_GRACE_MS);
+      if (ended && !daemonRunning) this.completeTrackedTurn(tracked, seen.status, null);
       else if (!seen && !daemonRunning && age > DAEMON_START_GRACE_MS) this.completeTrackedTurn(tracked, 'completed', null);
-      else startedHere = !daemonRunning;
+      else {
+        startedHere = !daemonRunning;
+        if (startedHere && seen && seen.status !== 'inProgress') seen.status = 'inProgress';
+      }
     }
     const running = daemonRunning || startedHere;
     const activeTurnId = running ? (last?.status === 'inProgress' ? last.id : (tracked?.status === 'inProgress' ? tracked.turnId : null)) : null;
